@@ -20,10 +20,24 @@ from pathlib import Path
 
 REPO_DIR = Path(__file__).resolve().parent.parent
 VALID_EXTS = {".jpg", ".jpeg", ".png", ".gif", ".mp4", ".webp"}
-KNOWN_CATEGORIES = {
-    "nord", "ocean", "emerald", "sakura", "sunset",
-    "synthwave", "gruvbox", "dark", "light", "gifs", "videos"
+FOLDER_ALIASES = {
+    "blue": "ocean",
+    "green": "emerald",
+    "warm": "sakura",
+    "purple": "synthwave",
+    "white": "light",
 }
+
+def get_known_categories():
+    """Dynamically discover all category folders in the wallpapers repository."""
+    excluded = {".git", "previews", "scripts", "flat", "__pycache__"}
+    categories = {"nord", "ocean", "emerald", "sakura", "sunset", "synthwave", "gruvbox", "dark", "light", "gifs", "videos"}
+    if REPO_DIR.exists():
+        for d in REPO_DIR.iterdir():
+            if d.is_dir() and not d.name.startswith(".") and d.name not in excluded:
+                categories.add(d.name.lower())
+    return categories
+
 
 GENERIC_NAMES_RE = re.compile(
     r"^(wal\d*|wallpaper\d*|image\d*|download\d*|img\d*|screenshot\d*|\d+|"
@@ -164,6 +178,25 @@ def sanitize_name(filename, category=None):
     return f"{clean}{ext}"
 
 def classify_static(filepath):
+    # Try importing holistic Oklab whole-image classifier
+    try:
+        sys.path.insert(0, str(Path.home() / "nix" / "dotfiles" / "hypr" / "scripts" / "quickshell" / "wallpaper"))
+        from classify import classify_image_natural
+        theme, _, _, _ = classify_image_natural(filepath)
+        # Map monochrome to dark or its folder if exists
+        known = get_known_categories()
+        if theme in known:
+            return theme
+        if theme == "monochrome":
+            return "monochrome" if "monochrome" in known else "dark"
+        if theme == "crimson":
+            return "crimson" if "crimson" in known else "sunset"
+        if theme == "violet":
+            return "violet" if "violet" in known else "synthwave"
+        return theme
+    except Exception:
+        pass
+
     im_cmd = "magick" if shutil.which("magick") else "convert"
     cmd = [im_cmd, str(filepath), "-resize", "32x32!", "-depth", "8", "rgb:-"]
     proc = subprocess.run(cmd, stdout=subprocess.PIPE, stderr=subprocess.DEVNULL)
@@ -276,10 +309,13 @@ def process_file(filepath, force=False):
         return None
 
     parts = rel_to_repo.parts
+    known_cats = get_known_categories()
+    raw_cat = parts[0].lower() if len(parts) >= 2 else ""
+    target_cat = FOLDER_ALIASES.get(raw_cat, raw_cat)
 
     # Case 1: File is placed inside a known category folder
-    if len(parts) == 2 and parts[0] in KNOWN_CATEGORIES:
-        category = parts[0]
+    if len(parts) == 2 and (raw_cat in known_cats or target_cat in known_cats):
+        category = target_cat if target_cat in known_cats else raw_cat
         cat_dir = REPO_DIR / category
         clean_name = sanitize_name(path.name, category=category)
         dest_path = cat_dir / clean_name
@@ -301,8 +337,8 @@ def process_file(filepath, force=False):
                 return path
     # Case 2: File is dropped in repository root or needs categorization
     else:
-        if is_picker_active() and not force:
-            print(f"Skipping {path.name}: wallpaper picker is currently active (will organize on close)")
+        # Ignore temporary writer buffers
+        if path.name.endswith(".tmp") or path.name.startswith("."):
             return None
 
         if ext == ".gif":
@@ -311,6 +347,7 @@ def process_file(filepath, force=False):
             category = "videos"
         else:
             category = classify_static(path)
+
 
         clean_name = sanitize_name(path.name, category=category)
         cat_dir = REPO_DIR / category
@@ -347,8 +384,11 @@ def handle_delete(filepath):
             return
 
     parts = rel.parts
-    if len(parts) >= 2 and parts[0] in KNOWN_CATEGORIES:
-        category = parts[0]
+    known_cats = get_known_categories()
+    raw_cat = parts[0].lower() if len(parts) >= 2 else ""
+    target_cat = FOLDER_ALIASES.get(raw_cat, raw_cat)
+    if len(parts) >= 2 and (raw_cat in known_cats or target_cat in known_cats):
+        category = target_cat if target_cat in known_cats else raw_cat
         filename = parts[-1]
 
         # Purge corresponding preview
@@ -360,13 +400,18 @@ def handle_delete(filepath):
             except OSError:
                 pass
 
-        # Purge source file if it still exists
+        # Send source file to trash if it still exists
         source_path = REPO_DIR / category / filename
         if source_path.exists():
             try:
-                source_path.unlink()
-            except OSError:
-                pass
+                subprocess.run(["gio", "trash", str(source_path)], check=False)
+                if source_path.exists():
+                    source_path.unlink()
+            except Exception:
+                try:
+                    source_path.unlink()
+                except OSError:
+                    pass
 
         print(f"Updating gallery after deleting {filename}...")
         subprocess.run(["python3", str(REPO_DIR / "scripts" / "generate_gallery.py"), str(REPO_DIR)],
