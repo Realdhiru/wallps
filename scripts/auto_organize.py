@@ -190,7 +190,7 @@ def classify_static(filepath):
         if theme == "monochrome":
             return "monochrome" if "monochrome" in known else "dark"
         if theme == "crimson":
-            return "crimson" if "crimson" in known else "sunset"
+            return "crimson" if "crimson" in known else "sakura"
         if theme == "violet":
             return "violet" if "violet" in known else "synthwave"
         return theme
